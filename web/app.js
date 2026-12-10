@@ -3,7 +3,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { t, setLanguage, resolveLanguage, translatePage } from './i18n.js';
-import { sshHostFromCommand, isSSHCommand } from './tab-title.js';
+import { cpLength, cpToIndex } from './composer-text.js';
+import { sshDestination } from './tab-title.js';
 
 const $ = (s) => document.querySelector(s);
 const tabsEl = $('#tabs');
@@ -380,8 +381,6 @@ const decodeField = (s) => {
     return s;
   }
 };
-const cpLength = (s) => [...s].length;
-const cpToIndex = (s, cp) => [...s].slice(0, cp).join('').length;
 
 function newShellState() {
   // ready：zsh 正停在提示符等待输入（集成脚本报告），此时输入框与 ZLE 缓冲区双向同步
@@ -456,7 +455,6 @@ class Pane {
     this.probeTimer = null;
     this.draft = '';
     this.shell = newShellState();
-    this.sshActive = false;
     this.remoteHost = sessionId ? remoteHost : '';
 
     this.el = document.createElement('div');
@@ -523,7 +521,6 @@ class Pane {
       this.sessionId = null;
       this.rxBytes = 0;
       this.shell = newShellState();
-      this.sshActive = false;
       this.remoteHost = '';
       this.setState('connecting');
     } else {
@@ -689,7 +686,7 @@ class Pane {
   }
 
   send(d) {
-    if (!d.startsWith('\x1b[7777~')) debugLog(`→ pty ${describeText(d)}`);
+    if (DEBUG && !d.startsWith('\x1b[7777~')) debugLog(`→ pty ${describeText(d)}`);
     if (this.state === 'closed') {
       this.pending.push(d);
       this.reconnect();
@@ -729,9 +726,9 @@ class Pane {
       // 命令运行期间在输入框里提前敲好的内容，回到提示符后同步给 shell
       if (active && input.value) shellSync(this);
     } else if (kind === 'busy') {
-      this.sshActive = this.target.kind === 'local' && isSSHCommand(sh.buffer);
-      if (this.sshActive) {
-        this.remoteHost = sshHostFromCommand(sh.buffer);
+      const host = this.target.kind === 'local' ? sshDestination(sh.buffer) : null;
+      if (host !== null) {
+        this.remoteHost = host;
         renderTabs();
         if (this === state.active) document.title = `${this.label} · InfiTerm`;
         saveTabSessions();
@@ -759,7 +756,6 @@ class Pane {
   }
 
   clearRemoteHost() {
-    this.sshActive = false;
     if (!this.remoteHost) return;
     this.remoteHost = '';
     renderTabs();
@@ -988,10 +984,11 @@ function shellSync(p) {
   const sh = p.shell;
   if (!p.atPrompt || p.secret) return;
   const v = input.value.replace(/\r\n?/g, '\n');
-  const cursor = cpLength(v.slice(0, input.selectionEnd));
+  const length = cpLength(v);
+  const cursor = input.selectionEnd >= v.length ? length : cpLength(v.slice(0, input.selectionEnd));
   sh.gen++;
   sh.ghost = '';
-  p.send(`\x1b[7777~${sh.gen};${cursor};${cpLength(v)};${v}`);
+  p.send(`\x1b[7777~${sh.gen};${cursor};${length};${v}`);
 }
 
 function ensureSynced(p) {
@@ -1237,9 +1234,12 @@ pickerFilter.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     const n = pickerItems.length;
-    if (n) pickerIndex = (pickerIndex + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
-    refreshPicker();
-    pickerList.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
+    if (!n) return;
+    pickerList.children[pickerIndex]?.classList.remove('selected');
+    pickerIndex = (pickerIndex + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+    const row = pickerList.children[pickerIndex];
+    row.classList.add('selected');
+    row.scrollIntoView({ block: 'nearest' });
   } else if (e.key === 'Enter') {
     e.preventDefault();
     const t = pickerItems[pickerIndex];
@@ -1331,7 +1331,6 @@ const hasControl = (s) => /[\x00-\x1f\x7f]/.test(s);
 const describeText = (s) => (typeof s !== 'string' ? '-' : hasControl(s) || s.length === 0 ? JSON.stringify(s) : `<${s.length}字>`);
 
 function debugLog(line) {
-  if (!DEBUG) return;
   debugLines.push(line);
   debugLines.splice(0, debugLines.length - 16);
   debugBox.textContent = debugLines.join('\n');

@@ -42,10 +42,7 @@ function findSSH(words) {
     }
     if (word === 'env') {
       i++;
-      while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || words[i].startsWith('-'))) {
-        const next = skipOptionCluster(words, i, new Set());
-        i = next === i ? i + 1 : next;
-      }
+      while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || words[i].startsWith('-'))) i++;
       continue;
     }
     if (word === 'sudo') {
@@ -62,13 +59,9 @@ function findSSH(words) {
   return -1;
 }
 
-export function isSSHCommand(command) {
-  if (typeof command !== 'string') return false;
-  return command.split(/[;&|]/).some((segment) => findSSH(shellWords(segment.trim())) >= 0);
-}
-
-export function sshHostFromCommand(command) {
-  if (typeof command !== 'string') return '';
+// null: not SSH; '': SSH, but no valid destination to show.
+export function sshDestination(command) {
+  if (typeof command !== 'string') return null;
   for (const segment of command.split(/[;&|]/)) {
     const words = shellWords(segment.trim());
     const ssh = findSSH(words);
@@ -82,5 +75,9 @@ export function sshHostFromCommand(command) {
     }
     return '';
   }
-  return '';
+  return null;
 }
+
+// Preserve the public helpers; the UI needs both answers from one parse.
+export const isSSHCommand = (command) => sshDestination(command) !== null;
+export const sshHostFromCommand = (command) => sshDestination(command) ?? '';
