@@ -17,10 +17,10 @@ import (
 func TestRingBuffer(t *testing.T) {
 	r := newRingBuffer(8)
 	r.write([]byte("abcd"))
-	if got, next := r.readSince(0, 0); string(got) != "abcd" || next != 4 {
+	if got, next := r.readSince(0, 0, nil); string(got) != "abcd" || next != 4 {
 		t.Fatalf("got (%q, %d), want (\"abcd\", 4)", got, next)
 	}
-	if got, next := r.readSince(2, 0); string(got) != "cd" || next != 4 {
+	if got, next := r.readSince(2, 0, nil); string(got) != "cd" || next != 4 {
 		t.Fatalf("got (%q, %d), want (\"cd\", 4)", got, next)
 	}
 
@@ -29,10 +29,10 @@ func TestRingBuffer(t *testing.T) {
 	if off := r.clampOffset(0); off != 2 {
 		t.Fatalf("clampOffset(0) = %d, want 2", off)
 	}
-	if got, next := r.readSince(0, 3); string(got) != "cde" || next != 5 {
+	if got, next := r.readSince(0, 3, nil); string(got) != "cde" || next != 5 {
 		t.Fatalf("chunk1 got (%q, %d), want (\"cde\", 5)", got, next)
 	}
-	if got, next := r.readSince(5, 10); string(got) != "fghij" || next != 10 {
+	if got, next := r.readSince(5, 10, nil); string(got) != "fghij" || next != 10 {
 		t.Fatalf("chunk2 got (%q, %d), want (\"fghij\", 10)", got, next)
 	}
 
@@ -41,7 +41,7 @@ func TestRingBuffer(t *testing.T) {
 	if off := r.clampOffset(0); off != 18 {
 		t.Fatalf("clampOffset after large write = %d, want 18", off)
 	}
-	if got, next := r.readSince(0, 0); string(got) != "89ABCDEF" || next != 26 {
+	if got, next := r.readSince(0, 0, nil); string(got) != "89ABCDEF" || next != 26 {
 		t.Fatalf("large write got (%q, %d), want (\"89ABCDEF\", 26)", got, next)
 	}
 }
@@ -55,7 +55,7 @@ type readyMsg struct {
 	Code       string `json:"code"`
 }
 
-func startTestWSServer(t *testing.T, target Target) (*httptest.Server, func(query url.Values) *websocket.Conn) {
+func startTestWSServer(t testing.TB, target Target) (*httptest.Server, func(query url.Values) *websocket.Conn) {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +118,7 @@ func startTestWSServer(t *testing.T, target Target) (*httptest.Server, func(quer
 	return srv, dial
 }
 
-func readReady(t *testing.T, ws *websocket.Conn) readyMsg {
+func readReady(t testing.TB, ws *websocket.Conn) readyMsg {
 	t.Helper()
 	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
 	mt, data, err := ws.ReadMessage()
@@ -321,5 +321,21 @@ func TestSessionPingPongKeepalive(t *testing.T) {
 	}
 	if pings.Load() < 2 {
 		t.Fatalf("expected >=2 server RFC 6455 pings, got %d", pings.Load())
+	}
+}
+
+func TestReplayScratchIsPrivateFromRing(t *testing.T) {
+	r := newRingBuffer(8)
+	r.write([]byte("abcdef"))
+	r.write([]byte("ghij"))
+	scratch := make([]byte, 0, 4)
+	got, next := r.readSince(7, 3, scratch)
+	if len(got) != 3 || &got[0] != &scratch[:cap(scratch)][0] || string(got) != "hij" || next != 10 {
+		t.Fatalf("wrapped read got %q @ %d", got, next)
+	}
+	// A slow socket writer can hold this chunk while the PTY wraps the ring.
+	r.write([]byte("overwrite"))
+	if string(got) != "hij" {
+		t.Fatalf("in-flight frame changed: %q", got)
 	}
 }

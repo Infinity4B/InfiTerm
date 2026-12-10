@@ -36,3 +36,14 @@ test('does not use unrelated terminal titles as the SSH label', () => {
   assert.equal(sshHostFromCommand('tmux'), '');
   assert.equal(sshHostFromCommand('ssh -p 2222'), '');
 });
+
+test('first SSH segment owns the label even when its destination is unknown', () => {
+  for (const [command, isSSH, host] of [
+    ['echo hi; ssh -p 22', true, ''], ['ssh -p 22; ssh good', true, ''],
+    ['env -i HOME=/tmp command ssh user@host', true, 'host'], ['ssh bad/path', true, ''],
+    ['echo hi | command ssh -- user@lab', true, 'lab'], [null, false, ''],
+  ]) {
+    assert.equal(isSSHCommand(command), isSSH);
+    assert.equal(sshHostFromCommand(command), host);
+  }
+});

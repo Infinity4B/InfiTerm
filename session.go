@@ -92,7 +92,7 @@ func (r *ringBuffer) clampOffset(offset uint64) uint64 {
 	return offset
 }
 
-func (r *ringBuffer) readSince(offset uint64, maxBytes int) (out []byte, next uint64) {
+func (r *ringBuffer) readSince(offset uint64, maxBytes int, dst []byte) (out []byte, next uint64) {
 	offset = r.clampOffset(offset)
 	if offset >= r.total {
 		return nil, r.total
@@ -104,7 +104,10 @@ func (r *ringBuffer) readSince(offset uint64, maxBytes int) (out []byte, next ui
 	base := r.total - uint64(r.size)
 	skip := int(offset - base)
 	start := (r.head + skip) % len(r.buf)
-	out = make([]byte, avail)
+	if cap(dst) < avail {
+		dst = make([]byte, avail)
+	}
+	out = dst[:avail]
 	first := min(avail, len(r.buf)-start)
 	copy(out, r.buf[start:start+first])
 	if avail > first {
@@ -460,13 +463,14 @@ func (s *ptySession) attach(c *wsClient, since uint64, cols, rows uint16, reatta
 	go func() {
 		defer wg.Done()
 		cursor := startOffset
+		var scratch []byte // private to this writer; reused only after sendBinary returns
 		for {
 			s.mu.Lock()
 			if s.client != c {
 				s.mu.Unlock()
 				return
 			}
-			chunk, next := s.replay.readSince(cursor, 32*1024)
+			chunk, next := s.replay.readSince(cursor, 32*1024, scratch)
 			exited := s.exited
 			code, sig := s.exitCode, s.exitSignal
 			s.mu.Unlock()
@@ -476,7 +480,7 @@ func (s *ptySession) attach(c *wsClient, since uint64, cols, rows uint16, reatta
 					c.closeAbort()
 					return
 				}
-				cursor = next
+				cursor, scratch = next, chunk
 				continue
 			}
 			if exited {
